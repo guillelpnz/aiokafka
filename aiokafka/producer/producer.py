@@ -36,6 +36,11 @@ _missing = object()
 _DEFAULT_PARTITIONER = DefaultPartitioner()
 
 
+def _log_stop_failure(stop_task):
+    if not stop_task.cancelled() and stop_task.exception() is not None:
+        log.error("Failed to close the Kafka producer", exc_info=stop_task.exception())
+
+
 class AIOKafkaProducer:
     """A Kafka client that publishes records to the Kafka cluster.
 
@@ -386,7 +391,15 @@ class AIOKafkaProducer:
             return
         if self._stop_task is None or self._stop_task.done():
             self._stop_task = asyncio.create_task(self._stop())
-        await asyncio.shield(self._stop_task)
+        stop_task = self._stop_task
+        try:
+            await asyncio.shield(stop_task)
+        except asyncio.CancelledError:
+            # The caller will not see a later failure, so log it. Remove the
+            # callback first to log it once, however many callers are cancelled.
+            stop_task.remove_done_callback(_log_stop_failure)
+            stop_task.add_done_callback(_log_stop_failure)
+            raise
 
     async def _stop(self):
         # If the sender task is down there is no way for accumulator to flush

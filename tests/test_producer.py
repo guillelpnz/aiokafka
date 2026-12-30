@@ -862,3 +862,31 @@ async def test_stop_retries_failed_cleanup():
     assert not producer._closed
     await producer.stop()
     assert producer._closed
+
+
+async def test_stop_logs_cleanup_failure_after_cancellation(caplog):
+    producer = AIOKafkaProducer()
+    closing = asyncio.Event()
+    fail = asyncio.Event()
+
+    async def close():
+        closing.set()
+        await fail.wait()
+        raise OSError("close failed")
+
+    with mock.patch.object(producer.client, "close", side_effect=close):
+        caller = asyncio.create_task(producer.stop())
+        await asyncio.wait_for(closing.wait(), 1)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        fail.set()
+        await asyncio.wait([producer._stop_task], timeout=1)
+        await asyncio.sleep(0)
+
+    records = [r for r in caplog.records if r.name == "aiokafka.producer.producer"]
+    assert len(records) == 1
+    assert records[0].levelname == "ERROR"
+    assert isinstance(records[0].exc_info[1], OSError)
+    await producer.stop()
+    assert producer._closed
